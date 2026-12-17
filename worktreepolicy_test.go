@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -598,8 +599,9 @@ func TestPolicyApplyRestoresAForcePushedRemoteBranch(t *testing.T) {
 	fresh := runGit(t, origin, "rev-parse", "refs/heads/"+branch)
 	ancestor := exec.Command("git", "merge-base", "--is-ancestor", stale, fresh)
 	ancestor.Dir, ancestor.Env = origin, gitEnv()
-	if err := ancestor.Run(); err == nil {
-		t.Fatal("fixture must leave the stale tip off the new history")
+	var notAncestor *exec.ExitError
+	if err := ancestor.Run(); !errors.As(err, &notAncestor) || notAncestor.ExitCode() != 1 {
+		t.Fatalf("fixture must leave the stale tip off the new history: %v", err)
 	}
 
 	req := worktreeRequest{Cwd: repo, Name: "parked", Issue: "ABC-12"}

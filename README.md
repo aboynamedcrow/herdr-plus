@@ -231,10 +231,11 @@ arguments are rejected.
 | --- | --- |
 | Registered checkout | `worktree.open` with cwd, branch, and focus; Git's registered path wins over any supplied path. |
 | Local branch without a checkout | `worktree.create` with cwd, branch, focus, and path if supplied; preserves the branch without fetching or passing a base. |
-| Neither | Requires base and path; runs `git fetch origin refs/heads/BASE:refs/remotes/origin/BASE`, then `worktree.create` with base `origin/BASE` and the explicit path. |
+| Neither | Requires base and path; runs `git fetch origin +refs/heads/BASE:refs/remotes/origin/BASE`, then `worktree.create` with base `origin/BASE` and the explicit path. |
 
 The explicit fetch destination refreshes `origin/BASE` even when
-`remote.origin.fetch` excludes BASE. A failed fetch stops before native create
+`remote.origin.fetch` excludes BASE. The leading `+` also replaces an old
+`origin/BASE` after a force push of BASE. A failed fetch stops before native create
 and is never retried; local branches are never force-updated or reset.
 
 An existing target file, directory, or dangling symlink is refused before creating

@@ -303,8 +303,10 @@ func ensureWorktreeSelected(args []string, want *worktreeSelection) (json.RawMes
 		}
 		if absent {
 			// Map the destination explicitly: remote.origin.fetch may exclude BASE
-			// and leave a previously fetched origin/BASE stale.
-			if _, err := ensureGit(canonical, 2*time.Minute, "fetch", "origin", "refs/heads/"+base+":refs/remotes/origin/"+base); err != nil {
+			// and leave a previously fetched origin/BASE stale. The leading '+'
+			// replaces that stale ref when a force push upstream left it off the
+			// new history. It updates only the remote-tracking ref.
+			if _, err := ensureGit(canonical, 2*time.Minute, "fetch", "origin", "+refs/heads/"+base+":refs/remotes/origin/"+base); err != nil {
 				return nil, err
 			}
 			// Legacy callers name a branch and get the remote-tracking ref they

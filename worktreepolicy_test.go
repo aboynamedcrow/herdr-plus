@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -578,6 +579,58 @@ func TestPolicyApplyCreatesFromTheImmutableAcceptedBase(t *testing.T) {
 	}
 	if params["branch"] != plan.Candidates[0].Branch || params["path"] != plan.Candidates[0].Path || params["workspace_id"] != "wparent" {
 		t.Fatalf("wrong native create target: %v", params)
+	}
+}
+
+// A clone that fetched a branch before a force push keeps the old tip in
+// origin/BRANCH. That tip isn't an ancestor of the new one, so a fetch without
+// '+' refuses as non-fast-forward. Restoring the remote branch must still
+// create it from the tip that the plan showed.
+func TestPolicyApplyRestoresAForcePushedRemoteBranch(t *testing.T) {
+	repo, origin := policyFixture(t)
+	branch := "ingwon/abc-12-parked"
+	runGit(t, origin, "checkout", "-b", branch)
+	runGit(t, origin, "commit", "--allow-empty", "-m", "before the force push")
+	runGit(t, repo, "fetch", "origin", "refs/heads/"+branch+":refs/remotes/origin/"+branch)
+	stale := runGit(t, repo, "rev-parse", "refs/remotes/origin/"+branch)
+	runGit(t, origin, "commit", "--amend", "--allow-empty", "-m", "after the force push")
+	runGit(t, origin, "checkout", "trunk")
+	fresh := runGit(t, origin, "rev-parse", "refs/heads/"+branch)
+	ancestor := exec.Command("git", "merge-base", "--is-ancestor", stale, fresh)
+	ancestor.Dir, ancestor.Env = origin, gitEnv()
+	if err := ancestor.Run(); err == nil {
+		t.Fatal("fixture must leave the stale tip off the new history")
+	}
+
+	req := worktreeRequest{Cwd: repo, Name: "parked", Issue: "ABC-12"}
+	plan, err := planWorktree(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var selected *worktreeChoice
+	for i := range plan.Candidates {
+		if plan.Candidates[i].Branch == branch {
+			selected = &plan.Candidates[i]
+		}
+	}
+	if selected == nil || selected.Source != "remote" || selected.StartCommit != fresh {
+		t.Fatalf("fixture must plan the remote branch at its new tip: %+v", plan.Candidates)
+	}
+	req.Fingerprint, req.Candidate = plan.Fingerprint, selected.ID
+
+	f := startFakeHerdr(t)
+	f.handle("worktree.list", map[string]any{"worktrees": []any{listedCheckout(repo, "wparent")}})
+	f.handle("workspace.get", map[string]any{"workspace": wsInfo("wparent", "Primary", repo, false)})
+	f.handle("worktree.create", selectionResult(branch, selected.Path))
+
+	if _, err := applyWorktreePlan(req, plan); err != nil {
+		t.Fatal(err)
+	}
+	if got := runGit(t, repo, "rev-parse", "refs/remotes/origin/"+branch); got != fresh {
+		t.Fatalf("origin/%s stayed at %s, want %s", branch, got, fresh)
+	}
+	if params := f.paramsFor("worktree.create"); params["base"] != fresh || params["branch"] != branch {
+		t.Fatalf("native create got %v, want branch %s from %s", params, branch, fresh)
 	}
 }
 

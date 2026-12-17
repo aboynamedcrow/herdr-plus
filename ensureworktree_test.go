@@ -113,10 +113,10 @@ func TestEnsureWorktree(t *testing.T) {
 				}
 				f.assertCalls(method, want)
 				log := f.log()
-				if strings.Contains(log, "fetch origin refs/heads/main:refs/remotes/origin/main\n") != fetch {
+				if strings.Contains(log, "fetch origin +refs/heads/main:refs/remotes/origin/main\n") != fetch {
 					t.Fatalf("fetch selection: %q", log)
 				}
-				if fetch && !strings.Contains(log, "fetch origin refs/heads/main:refs/remotes/origin/main\nNATIVE worktree.create\n") {
+				if fetch && !strings.Contains(log, "fetch origin +refs/heads/main:refs/remotes/origin/main\nNATIVE worktree.create\n") {
 					t.Fatalf("fetch must precede native call: %q", log)
 				}
 				if after := f.git("show-ref", "--heads"); after != before {
@@ -489,7 +489,7 @@ case "$1" in
 fetch)
   if [ "$ENSURE_MODE" = fetch-fail ]; then echo 'synthetic fetch failure' >&2; exit 1; fi
   [ "$#" = 3 ] && [ "$2" = origin ] || exit 91
-  case "$3" in main|+main|refs/heads/main:refs/remotes/origin/main) ;; *) exit 91;; esac
+  case "$3" in main|+main|+refs/heads/main:refs/remotes/origin/main) ;; *) exit 91;; esac
   if [ -n "$ENSURE_LOCAL_ORIGIN" ]; then
     [ "$("$ENSURE_REAL_GIT" remote get-url origin)" = "$ENSURE_LOCAL_ORIGIN" ] || exit 94
     export GIT_ALLOW_PROTOCOL=file

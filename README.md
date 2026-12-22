@@ -515,6 +515,13 @@ another branch. A new branch never reuses a registered branch name.
 Tests: `TestPolicyRefusesRegistryFaultsOnlyOnCandidateBranches` and
 `TestPolicyNewBranchAvoidsAnOrphanRegistration` in `worktreepolicy_test.go`.
 
+Without `--issue`, the full name of an existing branch selects only that branch,
+even when the name contains an issue. An issue identifier alone still selects every
+branch of the issue. The plan of one branch makes one pull request lookup. The plan
+of many branches makes one search request for each 100 branches.
+Tests: `TestPolicyExactBranchLooksUpOnlyItsOwnPullRequest` and
+`TestPolicyIssueWithManyBranchesSharesPullRequestSearches` in `worktreepolicy_test.go`.
+
 The W action requires Herdr's explicit invoking-pane context and opens a temporary
 overlay picker. It never chooses a project from another client's current focus: the
 checkout it plans against is the verified invoking pane's, and an invoking pane that

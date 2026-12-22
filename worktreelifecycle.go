@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -18,18 +19,38 @@ type branchPull struct {
 	Base   string `json:"baseRefName"`
 }
 
-// A failed lookup is not proof that work has finished.
-var policyPullRequest = func(repo, branch string) branchPull {
+// GitHub search returns at most 1,000 results for one query.
+const pullSearchLimit = 1000
+
+// One search for 140 branches took 5 seconds, so 100 leaves room in the timeout.
+const pullSearchBranches = 100
+
+type pullRow struct {
+	branchPull
+	Branch string `json:"headRefName"`
+}
+
+func listPulls(repo string, limit int, filter ...string) ([]pullRow, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "gh", "pr", "list", "--state", "all", "--head", branch,
-		"--limit", "50", "--json", "number,state,headRefOid,baseRefName")
+	args := append([]string{"pr", "list", "--state", "all", "--limit", fmt.Sprint(limit),
+		"--json", "number,state,headRefOid,baseRefName,headRefName"}, filter...)
+	cmd := exec.CommandContext(ctx, "gh", args...)
 	cmd.Dir = repo
 	cmd.Env = ensureGitEnv()
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
-	var rows []branchPull
-	if err != nil || json.Unmarshal(out, &rows) != nil || len(rows) >= 50 {
+	var rows []pullRow
+	// A full page can hide rows, so it does not count as an answer.
+	if err != nil || json.Unmarshal(out, &rows) != nil || len(rows) >= limit {
+		return nil, false
+	}
+	return rows, true
+}
+
+// A failed lookup is not proof that work has finished.
+func newestPull(rows []pullRow, ok bool) branchPull {
+	if !ok || len(rows) >= 50 {
 		return branchPull{State: "UNKNOWN"}
 	}
 	newest := branchPull{State: "NONE"}
@@ -38,16 +59,60 @@ var policyPullRequest = func(repo, branch string) branchPull {
 			return branchPull{State: "UNKNOWN"}
 		}
 		if row.State == "OPEN" {
-			return row
+			return row.branchPull
 		}
 		if row.Number > newest.Number {
-			newest = row
+			newest = row.branchPull
 		}
 	}
-	if newest.State != "NONE" && newest.State != "MERGED" && newest.State != "CLOSED" {
-		return branchPull{State: "UNKNOWN"}
-	}
 	return newest
+}
+
+var policyPullRequest = func(repo, branch string) branchPull {
+	rows, ok := listPulls(repo, 50, "--head", branch)
+	return newestPull(rows, ok)
+}
+
+// policyPullSearch looks up many branches with one request. One gh process for
+// each branch makes the plan of an issue with 100 branches outlast its caller.
+var policyPullSearch = func(repo string, branches []string) map[string]branchPull {
+	terms := make([]string, len(branches))
+	for i, branch := range branches {
+		terms[i] = `head:"` + branch + `"`
+	}
+	rows, ok := listPulls(repo, pullSearchLimit, "--search", strings.Join(terms, " "))
+	// Search can match more than the exact names, so each row needs its own branch.
+	byBranch := map[string][]pullRow{}
+	for _, row := range rows {
+		byBranch[row.Branch] = append(byBranch[row.Branch], row)
+	}
+	pulls := map[string]branchPull{}
+	for _, branch := range branches {
+		pulls[branch] = newestPull(byBranch[branch], ok)
+	}
+	return pulls
+}
+
+func policyPullRequests(repo string, branches []string) map[string]branchPull {
+	pulls := map[string]branchPull{}
+	var search []string
+	for _, branch := range branches {
+		// Git permits a double quote in a branch name. Search syntax does not.
+		if len(branches) == 1 || strings.Contains(branch, `"`) {
+			pulls[branch] = policyPullRequest(repo, branch)
+		} else {
+			search = append(search, branch)
+		}
+	}
+	sort.Strings(search)
+	for len(search) > 0 {
+		n := min(len(search), pullSearchBranches)
+		for branch, pull := range policyPullSearch(repo, search[:n]) {
+			pulls[branch] = pull
+		}
+		search = search[n:]
+	}
+	return pulls
 }
 
 func policyRemoteHeads(repo string) (map[string]string, error) {
@@ -69,8 +134,7 @@ func policyRemoteHeads(repo string) (map[string]string, error) {
 	return heads, nil
 }
 
-func describeChoice(repo string, c *worktreeChoice) bool {
-	pr := policyPullRequest(repo, c.Branch)
+func describeChoice(c *worktreeChoice, pr branchPull) bool {
 	c.PRState = pr.State
 	c.PRHead = pr.Head
 	c.PRBase = pr.Base

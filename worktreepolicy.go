@@ -358,10 +358,15 @@ func planWorktree(req worktreeRequest) (worktreePlan, error) {
 	if err != nil {
 		return plan, err
 	}
+	exact := ""
 	if req.Issue == "" {
 		name := strings.TrimPrefix(strings.TrimSpace(req.Name), cfg.Worktree.BranchPrefix)
 		if match := leadingIssuePattern.FindStringSubmatch(name); len(match) > 1 {
 			req.Issue = match[1]
+			// An issue identifier alone asks for the issue, even when a branch has that name.
+			if trimmed := strings.TrimSpace(req.Name); !issuePattern.MatchString(trimmed) {
+				exact = trimmed
+			}
 		}
 	}
 	// Validate configuration independently from a hypothetical new name.
@@ -396,7 +401,23 @@ func planWorktree(req worktreeRequest) (worktreePlan, error) {
 		}
 		heads[name] = oid
 	}
+	remoteHeads, remoteErr := policyRemoteHeads(primary)
+	// The full name of a branch selects that branch, even when the name also
+	// contains an issue. A caller that resumes one branch does not wait for the
+	// lookups of every other branch of the issue.
+	_, exactFound := heads[exact]
+	if _, onRemote := remoteHeads[exact]; onRemote {
+		exactFound = true
+	}
+	for _, record := range records {
+		if exact != "" && record.Ref == "refs/heads/"+exact {
+			exactFound = true
+		}
+	}
 	isCandidate := func(name string) bool {
+		if exactFound {
+			return name == exact
+		}
 		if req.Issue != "" {
 			return matchesIssue(name, req.Issue)
 		}
@@ -431,7 +452,6 @@ func planWorktree(req worktreeRequest) (worktreePlan, error) {
 		paths[name] = found[0]
 	}
 	plan = worktreePlan{Version: 1, Project: policy.Name, Repository: primary, Issue: strings.ToUpper(req.Issue), Candidates: []worktreeChoice{}}
-	remoteHeads, remoteErr := policyRemoteHeads(primary)
 	plan.RemoteState = "verified"
 	if remoteErr != nil {
 		plan.RemoteState = "UNKNOWN"
@@ -446,8 +466,6 @@ func planWorktree(req worktreeRequest) (worktreePlan, error) {
 	for name, oid := range heads {
 		occupied[name] = oid
 	}
-	finished := false
-	unfinished := false
 	for name := range heads {
 		if !isCandidate(name) {
 			continue
@@ -456,32 +474,34 @@ func planWorktree(req worktreeRequest) (worktreePlan, error) {
 		if !checkedOut {
 			path = filepath.Join(policy.Root, strings.ReplaceAll(name, "/", "--"))
 		}
-		choice := worktreeChoice{Branch: name, Path: path, Existing: true, Checkout: checkedOut,
-			Source: "local", StartCommit: heads[name]}
-		if describeChoice(primary, &choice) {
-			finished = true
-		} else {
-			unfinished = true
-		}
-		plan.Candidates = append(plan.Candidates, choice)
+		plan.Candidates = append(plan.Candidates, worktreeChoice{Branch: name, Path: path, Existing: true, Checkout: checkedOut,
+			Source: "local", StartCommit: heads[name]})
 	}
 	for name, oid := range remoteHeads {
-		if _, local := heads[name]; local {
+		if _, local := heads[name]; local || !isCandidate(name) {
 			continue
 		}
-		if !isCandidate(name) {
-			continue
-		}
-		choice := worktreeChoice{Branch: name, Path: filepath.Join(policy.Root, strings.ReplaceAll(name, "/", "--")),
-			Source: "remote", StartCommit: oid}
-		if describeChoice(primary, &choice) {
+		plan.Candidates = append(plan.Candidates, worktreeChoice{Branch: name, Path: filepath.Join(policy.Root, strings.ReplaceAll(name, "/", "--")),
+			Source: "remote", StartCommit: oid})
+	}
+	branches := make([]string, len(plan.Candidates))
+	for i, choice := range plan.Candidates {
+		branches[i] = choice.Branch
+	}
+	pulls := policyPullRequests(primary, branches)
+	finished := false
+	unfinished := false
+	for i := range plan.Candidates {
+		choice := &plan.Candidates[i]
+		if describeChoice(choice, pulls[choice.Branch]) {
 			finished = true
 		} else {
 			unfinished = true
 		}
-		plan.Candidates = append(plan.Candidates, choice)
 	}
-	if len(plan.Candidates) == 0 || (finished && remoteErr == nil) {
+	// An exact name asks for a branch that exists. Its siblings are not in this
+	// plan, so a new branch could replace unfinished work that nobody sees here.
+	if len(plan.Candidates) == 0 || (finished && !exactFound && remoteErr == nil) {
 		if nameErr != nil {
 			return plan, nameErr
 		}

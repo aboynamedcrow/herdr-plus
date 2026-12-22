@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -17,7 +18,15 @@ func policyFixture(t *testing.T) (string, string) {
 	t.Helper()
 	previousPull := policyPullRequest
 	policyPullRequest = func(string, string) branchPull { return branchPull{State: "UNKNOWN"} }
-	t.Cleanup(func() { policyPullRequest = previousPull })
+	previousSearch := policyPullSearch
+	policyPullSearch = func(repo string, branches []string) map[string]branchPull {
+		pulls := map[string]branchPull{}
+		for _, branch := range branches {
+			pulls[branch] = policyPullRequest(repo, branch)
+		}
+		return pulls
+	}
+	t.Cleanup(func() { policyPullRequest, policyPullSearch = previousPull, previousSearch })
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_TERMINAL_PROMPT", "0")
@@ -753,4 +762,133 @@ func TestPolicyNewBranchAvoidsAnOrphanRegistration(t *testing.T) {
 		}
 	}
 	t.Fatalf("plan offered no new branch: %+v", plan)
+}
+
+// One issue can own more than 100 branches. The plan of a caller that resumes
+// one of them must not wait for the pull requests of the others.
+func TestPolicyExactBranchLooksUpOnlyItsOwnPullRequest(t *testing.T) {
+	repo, origin := policyFixture(t)
+	addIssueBranches(t, repo, 120)
+	runGit(t, origin, "branch", "ingwon/ic-177-remote-only")
+	var looked []string
+	policyPullRequest = func(_, branch string) branchPull {
+		looked = append(looked, branch)
+		return branchPull{State: "NONE"}
+	}
+	for _, branch := range []string{"ingwon/ic-177-part-7", "ingwon/ic-177-remote-only"} {
+		looked = nil
+		plan, err := planWorktree(worktreeRequest{Cwd: repo, Name: branch})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(looked) != 1 || looked[0] != branch {
+			t.Fatalf("%s looked up %d pull requests: %v", branch, len(looked), looked)
+		}
+		if len(plan.Candidates) != 1 || plan.Candidates[0].Branch != branch || plan.Issue != "IC-177" {
+			t.Fatalf("exact name lost its branch or issue: %+v", plan)
+		}
+	}
+}
+
+// The plan of an exact name does not show the open sibling, so it must not
+// recommend a new branch over it.
+func TestPolicyExactFinishedBranchOffersNoNewBranch(t *testing.T) {
+	repo, _ := policyFixture(t)
+	runGit(t, repo, "branch", "ingwon/ic-177-fix")
+	runGit(t, repo, "branch", "ingwon/ic-177-fix-2")
+	merged := runGit(t, repo, "rev-parse", "ingwon/ic-177-fix")
+	policyPullRequest = func(_, branch string) branchPull {
+		if branch == "ingwon/ic-177-fix" {
+			return branchPull{State: "MERGED", Head: merged}
+		}
+		return branchPull{State: "OPEN"}
+	}
+	plan, err := planWorktree(worktreeRequest{Cwd: repo, Name: "ingwon/ic-177-fix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Candidates) != 1 || plan.Candidates[0].Branch != "ingwon/ic-177-fix" || plan.Candidates[0].PRState != "MERGED" {
+		t.Fatalf("exact name of a finished branch offered another branch: %+v", plan.Candidates)
+	}
+	plan, err = planWorktree(worktreeRequest{Cwd: repo, Name: "fix", Issue: "IC-177"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Candidates) != 3 || plan.Candidates[0].Branch != "ingwon/ic-177-fix-2" || !plan.Candidates[0].Recommended {
+		t.Fatalf("issue plan lost the open branch or the new branch: %+v", plan.Candidates)
+	}
+}
+
+func TestPolicyIssueWithManyBranchesSharesPullRequestSearches(t *testing.T) {
+	repo, _ := policyFixture(t)
+	addIssueBranches(t, repo, 120)
+	// The identifier alone still asks for the issue, not for this one branch.
+	runGit(t, repo, "branch", "ic-177")
+	searches := 0
+	policyPullSearch = func(_ string, branches []string) map[string]branchPull {
+		searches++
+		pulls := map[string]branchPull{}
+		for _, branch := range branches {
+			pulls[branch] = branchPull{State: "OPEN"}
+		}
+		return pulls
+	}
+	for _, req := range []worktreeRequest{{Cwd: repo, Name: "new title", Issue: "IC-177"}, {Cwd: repo, Name: "ic-177"}} {
+		searches = 0
+		plan, err := planWorktree(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(plan.Candidates) != 121 || searches != 2 {
+			t.Fatalf("%q: %d candidates from %d searches", req.Name, len(plan.Candidates), searches)
+		}
+		for _, c := range plan.Candidates {
+			if c.PRState != "OPEN" {
+				t.Fatalf("lost a pull request state: %+v", c)
+			}
+		}
+	}
+}
+
+// A wrong state recommends a fresh branch over unfinished work, so a search row
+// counts only for the branch it names, and a failed search proves nothing.
+func TestPolicyPullSearchMatchesExactBranches(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake gh is a shell script")
+	}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	fake := func(body string) {
+		if err := os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\n"+body+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake(`echo '[{"number":1,"state":"MERGED","headRefOid":"a1","headRefName":"x/ic-177-a"},` +
+		`{"number":2,"state":"CLOSED","headRefOid":"a2","headRefName":"x/ic-177-a"},` +
+		`{"number":3,"state":"OPEN","headRefOid":"b1","headRefName":"x/ic-177-a-later"}]'`)
+	branches := []string{"x/ic-177-a", "x/ic-177-b"}
+	got := policyPullSearch(t.TempDir(), branches)
+	if got["x/ic-177-a"].State != "CLOSED" || got["x/ic-177-a"].Head != "a2" || got["x/ic-177-b"].State != "NONE" {
+		t.Fatalf("wrong states: %+v", got)
+	}
+	fake("exit 1")
+	for branch, pull := range policyPullSearch(t.TempDir(), branches) {
+		if pull.State != "UNKNOWN" {
+			t.Fatalf("failed search gave %s the state %s", branch, pull.State)
+		}
+	}
+}
+
+func addIssueBranches(t *testing.T, repo string, n int) {
+	t.Helper()
+	oid := runGit(t, repo, "rev-parse", "HEAD")
+	var refs strings.Builder
+	for i := range n {
+		fmt.Fprintf(&refs, "%s refs/heads/ingwon/ic-177-part-%d\n", oid, i)
+	}
+	// One packed-refs file is much faster than one Git process for each branch.
+	path := filepath.Join(repo, ".git", "packed-refs")
+	if err := os.WriteFile(path, []byte("# pack-refs with: peeled fully-peeled\n"+refs.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
 }

@@ -790,6 +790,35 @@ func TestPolicyExactBranchLooksUpOnlyItsOwnPullRequest(t *testing.T) {
 	}
 }
 
+// The plan of an exact name does not show the open sibling, so it must not
+// recommend a new branch over it.
+func TestPolicyExactFinishedBranchOffersNoNewBranch(t *testing.T) {
+	repo, _ := policyFixture(t)
+	runGit(t, repo, "branch", "ingwon/ic-177-fix")
+	runGit(t, repo, "branch", "ingwon/ic-177-fix-2")
+	merged := runGit(t, repo, "rev-parse", "ingwon/ic-177-fix")
+	policyPullRequest = func(_, branch string) branchPull {
+		if branch == "ingwon/ic-177-fix" {
+			return branchPull{State: "MERGED", Head: merged}
+		}
+		return branchPull{State: "OPEN"}
+	}
+	plan, err := planWorktree(worktreeRequest{Cwd: repo, Name: "ingwon/ic-177-fix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Candidates) != 1 || plan.Candidates[0].Branch != "ingwon/ic-177-fix" || plan.Candidates[0].PRState != "MERGED" {
+		t.Fatalf("exact name of a finished branch offered another branch: %+v", plan.Candidates)
+	}
+	plan, err = planWorktree(worktreeRequest{Cwd: repo, Name: "fix", Issue: "IC-177"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Candidates) != 3 || plan.Candidates[0].Branch != "ingwon/ic-177-fix-2" || !plan.Candidates[0].Recommended {
+		t.Fatalf("issue plan lost the open branch or the new branch: %+v", plan.Candidates)
+	}
+}
+
 func TestPolicyIssueWithManyBranchesSharesPullRequestSearches(t *testing.T) {
 	repo, _ := policyFixture(t)
 	addIssueBranches(t, repo, 120)

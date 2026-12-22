@@ -499,7 +499,9 @@ func planWorktree(req worktreeRequest) (worktreePlan, error) {
 			unfinished = true
 		}
 	}
-	if len(plan.Candidates) == 0 || (finished && remoteErr == nil) {
+	// An exact name asks for a branch that exists. Its siblings are not in this
+	// plan, so a new branch could replace unfinished work that nobody sees here.
+	if len(plan.Candidates) == 0 || (finished && !exactFound && remoteErr == nil) {
 		if nameErr != nil {
 			return plan, nameErr
 		}

@@ -515,11 +515,15 @@ another branch. A new branch never reuses a registered branch name.
 Tests: `TestPolicyRefusesRegistryFaultsOnlyOnCandidateBranches` and
 `TestPolicyNewBranchAvoidsAnOrphanRegistration` in `worktreepolicy_test.go`.
 
-Without `--issue`, the full name of an existing branch selects only that branch,
-even when the name contains an issue. An issue identifier alone still selects every
-branch of the issue. The plan of one branch makes one pull request lookup. The plan
-of many branches makes one search request for each 100 branches.
-Tests: `TestPolicyExactBranchLooksUpOnlyItsOwnPullRequest` and
+When `--issue` is absent and the name starts with an issue after the branch prefix,
+the full name of an existing branch selects only that branch. That plan never offers a
+new branch, even when the pull request of the branch is merged. An issue
+identifier alone still selects every branch of the issue.
+Plus looks up pull requests only for existing branches. One branch needs one lookup.
+Two or more branches share one search request for each 100 branches. A branch name with
+a double quote gets its own lookup.
+Tests: `TestPolicyExactBranchLooksUpOnlyItsOwnPullRequest`,
+`TestPolicyExactFinishedBranchOffersNoNewBranch` and
 `TestPolicyIssueWithManyBranchesSharesPullRequestSearches` in `worktreepolicy_test.go`.
 
 The W action requires Herdr's explicit invoking-pane context and opens a temporary
